@@ -614,7 +614,9 @@ section.charge{margin-top:16px}
  * « Dossier mis a jour » ou « Pas d impact ». Le lien du mail ne traite rien tout seul
  * (Mailinblack ouvre les liens pour les analyser).
  * Workflow n8n « PP — FabStory : alerte dossier deja fait v1.0 ». */
-const APP_VERSION = "1.49";
+/* v1.50 (02/12/2026, demande Olivier) : bloc BACKORDER À ARBITRER détaillé (client, carte,
+ * MPN, IPN, réf. fournisseur) et regroupé par ligne fournisseur — voir ligneArbitrage(). */
+const APP_VERSION = "1.50";
 const APP_DATE    = "02/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
@@ -2724,25 +2726,43 @@ function blocArbitrage(d) {
   return h;
 }
 
+/* v1.50 (02/12/2026, demande Olivier) : la carte dit client, nom de la carte, MPN, IPN et
+ * réf. fournisseur (lus par n8n dans lignes_commandees et engagements_client). Une même ligne
+ * chez le fournisseur n apparaît plus qu une fois : N3 l écrivait sous le code fournisseur ET
+ * sous le MPN, et une fois par affaire quand la commande en couvrait plusieurs. Le groupe porte
+ * tous ses ids (« 40-54-41-56 ») : un clic = une seule demande d annulation. Les affaires déjà
+ * livrées dans Odoo ne remontent plus. Workflow « PP — Backorder : arbitrage v1.3 ». */
 function ligneArbitrage(a) {
   // Toujours en rouge : par construction, ces lignes arrivent après le besoin de l affaire.
-  let h = '<div class="row rouge" id="arb-' + a.id + '">';
-  h += '<div class="l1"><span class="so">' + esc(a.so) + '</span>';
-  if (a.responsable) h += '<span class="sep">·</span><span class="cli">affaire suivie par '
-                        + esc(a.responsable) + '</span>';
-  h += '<span class="badge b-rouge">annoncé le ' + esc(a.annonce || '?')
-     + ' pour un besoin le ' + esc(a.besoin || '?') + ' — ' + a.ecart_jours + ' j de trop</span>';
-  h += '</div>';
+  const affaires = (a.affaires && a.affaires.length) ? a.affaires
+                 : [{ so: a.so, responsable: a.responsable, besoin: a.besoin }];
+  const cle = String(a.ids_str || a.id).replace(/[^0-9\-]/g, '');
+  const plusieurs = affaires.length > 1;
+  let h = '<div class="row rouge" id="arb-' + cle + '">';
+  affaires.forEach(function (x, i) {
+    h += '<div class="l1"><span class="so">' + esc(x.so) + '</span>';
+    if (x.client) h += '<span class="sep">·</span><span class="cli">' + esc(x.client) + '</span>';
+    if (x.carte) h += '<span class="sep">·</span><span class="cli">' + esc(x.carte) + '</span>';
+    if (x.responsable) h += '<span class="sep">·</span><span class="cli">suivie par ' + esc(x.responsable) + '</span>';
+    if (plusieurs) h += '<span class="sep">·</span><span class="cli">besoin le ' + esc(x.besoin || '?') + '</span>';
+    if (i === 0) h += '<span class="badge b-rouge">annoncé le ' + esc(a.annonce || '?')
+                    + ' pour un besoin le ' + esc(a.besoin || '?') + ' — ' + a.ecart_jours + ' j de trop</span>';
+    h += '</div>';
+  });
+  const mpn = a.piece_mpn || '';
+  const ipn = (a.piece_ipn && a.piece_ipn !== mpn) ? a.piece_ipn : '';
   h += '<div class="l2">';
-  h += '<span class="pastille p-rouge">' + esc(a.ref) + (a.qte ? ' × ' + esc(a.qte) : '') + '</span>';
-  if (a.fournisseur) h += '<span class="pastille p-gris">' + esc(a.fournisseur) + '</span>';
+  h += '<span class="pastille p-bleu">' + (mpn ? esc(mpn) : 'MPN inconnu') + (ipn ? ' · IPN ' + esc(ipn) : '') + '</span>';
+  h += '<span class="pastille p-rouge">' + esc(a.fournisseur || '') + ' ' + esc(a.piece_ref || a.ref)
+     + (a.qte ? ' × ' + esc(a.qte) : '') + '</span>';
   if (a.num_commande) h += '<span class="pastille p-gris">cmd ' + esc(a.num_commande) + '</span>';
+  if (plusieurs) h += '<span class="pastille p-orange">commande commune à ' + affaires.length + ' affaires · 1 seul mail</span>';
   h += '</div>';
   h += '<div class="l2" style="margin-top:6px;gap:8px">';
-  h += '<button class="btn-p" onclick="deciderBackorder(' + a.id + ',\'annuler\',this)"'
+  h += '<button class="btn-p" onclick="deciderBackorder(\'' + cle + '\',\'annuler\',this,' + affaires.length + ')"'
      + ' title="Demande au fournisseur d annuler ce reliquat, et remet la pièce dans les Paniers en attente">'
      + 'À annuler</button>';
-  h += '<button class="btn-s" onclick="deciderBackorder(' + a.id + ',\'attendre\',this)"'
+  h += '<button class="btn-s" onclick="deciderBackorder(\'' + cle + '\',\'attendre\',this,' + affaires.length + ')"'
      + ' title="On garde la commande. La ligne revient ici à la date annoncée si la pièce n est pas arrivée">'
      + 'On attend</button>';
   h += '</div>';
@@ -2750,15 +2770,17 @@ function ligneArbitrage(a) {
   return h;
 }
 
-async function deciderBackorder(id, action, bouton) {
+async function deciderBackorder(ids, action, bouton, nbAffaires) {
   // Le clic est engageant quand il s agit d annuler : un mail part chez le fournisseur.
   if (action === 'annuler'
-      && !confirm('Envoyer la demande d annulation au fournisseur et remettre la pièce en attente ?')) return;
+      && !confirm('Envoyer la demande d annulation au fournisseur et remettre la pièce en attente ?'
+                  + (nbAffaires > 1 ? '\n(une seule demande pour les ' + nbAffaires + ' affaires)' : ''))) return;
   const zone = bouton.parentNode;
   zone.innerHTML = '<span class="quoi"><i class="ti ti-loader"></i> …</span>';
+  const id = parseInt(String(ids).split('-')[0], 10);
   try {
     const r = await fetch(ARBITRAGE_DECIDE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                              body: JSON.stringify({ id: id, action: action, qui: MOI,
+                                              body: JSON.stringify({ id: id, ids: String(ids), action: action, qui: MOI,
                                                                      source: 'ma-gestion-de-projets',
                                                                      version: APP_VERSION }) });
     const d = await r.json();
