@@ -257,6 +257,9 @@ section.replie .vide,section.replie .plus,section.replie .msg{display:none}
 /* de quand datent les données d'un bloc, quand ce n'est pas d'aujourd'hui */
 .dater{padding:7px 14px;background:var(--ambre-bg);color:var(--ambre);font-size:11.5px;
   line-height:1.5;border-bottom:1px solid var(--border)}
+/* v1.51 : la raison d'une proposition de SO, lisible sans aller chercher */
+.po-pourquoi{margin:4px 0 2px;font-size:11.5px;line-height:1.5;color:var(--text-2, #555)}
+.po-pourquoi b{font-weight:600}
 section.replie .dater{display:none}
 
 /* bloc Divers : le fil de la demande, la réponse écrite, le formulaire */
@@ -616,7 +619,10 @@ section.charge{margin-top:16px}
  * Workflow n8n « PP — FabStory : alerte dossier deja fait v1.0 ». */
 /* v1.50 (02/12/2026, demande Olivier) : bloc BACKORDER À ARBITRER détaillé (client, carte,
  * MPN, IPN, réf. fournisseur) et regroupé par ligne fournisseur — voir ligneArbitrage(). */
-const APP_VERSION = "1.50";
+/* v1.51 (02/12/2026, go Olivier) : bloc P.O. SANS AFFAIRE — le SO proposé par le balayage
+ * du matin (PP — PO a rattacher v1.3) est pré-rempli, avec son « pourquoi » en clair ;
+ * plusieurs SO acceptés (« SO2609-482, SO2609-483 ») — voir lignePoRattacher(). */
+const APP_VERSION = "1.51";
 const APP_DATE    = "02/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
@@ -2893,9 +2899,9 @@ function blocPoRattacher(d) {
     h += '<div class="vide"><i class="ti ti-circle-check"></i> Toutes les commandes savent à quelle affaire elles appartiennent.</div>';
     return h;
   }
-  h += '<div class="dater">Ces commandes ont été créées à la main dans Odoo : rien ne dit à quelle '
-     + 'affaire elles appartiennent. Dis-le une fois — elles partent chez leur responsable et chez Fred, '
-     + 'et ne reviennent plus ici.</div>';
+  h += '<div class="dater">Chaque matin, Odoo est relu : un SO écrit dans le P.O. (origine ou note) le rattache '
+     + 'tout seul, une affaire expédiée ou un AR reçu le sort et le verrouille. Ici ne reste que ce qui '
+     + 'demande ton avis, avec la proposition et sa raison.</div>';
   h += capper(l.map(lignePoRattacher), 'P.O.');
   return h;
 }
@@ -2909,14 +2915,24 @@ function lignePoRattacher(a) {
   if (a.fournisseur) h += '<span class="sep">·</span><span class="cli">' + esc(a.fournisseur) + '</span>';
   h += '<span class="badge b-gris">' + (a.ar_trouve ? 'AR reçu le ' + frDate(a.ar_le)
                                                     : 'commandé il y a ' + a.age_j + ' j') + '</span></div>';
-  h += '<div class="l2"><span class="pastille p-gris">à rattacher</span>';
+  // v1.51 (02/12/2026) : le balayage du matin propose un SO (ou « consommable ») avec son
+  // POURQUOI écrit en clair — décision Olivier : « si faut que j'aille chercher ça sert à rien ».
+  // Le SO proposé est pré-rempli, rien ne part sans le clic.
+  const geste = a.suggestion_geste || '';
+  const propose = geste === 'so' && a.suggestion_so ? String(a.suggestion_so) : '';
+  h += '<div class="l2"><span class="pastille p-gris">' + (geste ? 'proposé' : 'à rattacher') + '</span>';
   h += '<span class="quoi">' + (a.date_lue ? 'livraison lue : ' + frDate(a.date_lue)
                                            : 'aucune date de livraison connue') + '</span>';
   h += '<span class="acts">';
-  h += '<input type="text" id="' + idPo(a.po_name) + '" placeholder="SO…" autocomplete="off">';
-  h += '<button class="btn-p" onclick="rattacherPo(\'' + esc(a.po_name) + '\',\'so\')">Rattacher</button>';
-  h += '<button class="btn-s" onclick="rattacherPo(\'' + esc(a.po_name) + '\',\'conso\')">Consommable de prod</button>';
-  h += '</span></div></div>';
+  h += '<input type="text" id="' + idPo(a.po_name) + '" placeholder="SO…" autocomplete="off" value="' + esc(propose) + '">';
+  h += '<button class="' + (geste === 'conso' ? 'btn-s' : 'btn-p') + '" onclick="rattacherPo(\'' + esc(a.po_name) + '\',\'so\')">Rattacher</button>';
+  h += '<button class="' + (geste === 'conso' ? 'btn-p' : 'btn-s') + '" onclick="rattacherPo(\'' + esc(a.po_name) + '\',\'conso\')">Consommable de prod</button>';
+  h += '</span></div>';
+  if (a.suggestion_pourquoi) {
+    const raisons = String(a.suggestion_pourquoi).split(' | ').filter(Boolean);
+    h += '<div class="po-pourquoi"><b>pourquoi :</b> ' + raisons.map(esc).join('<br>') + '</div>';
+  }
+  h += '</div>';
   return h;
 }
 
