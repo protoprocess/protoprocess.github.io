@@ -605,8 +605,17 @@ section.charge{margin-top:16px}
  * Pas de parametre dans l URL : devis-client efface location.search au demarrage,
  * et les liens « Je m en occupe » portent deja ?so=...&onglet=...
  * ------------------------------------------------------------------ */
-const APP_VERSION = "1.48";
-const APP_DATE    = "26/11/2026";
+/* v1.49 (02/12/2026, decision Olivier) : ALERTE « DOSSIER DÉJÀ FAIT ».
+ * Une entree FabStory qui touche le dossier ou la prod (note ou « À traiter » du commercial
+ * vers Methodes ou Prod, reponse client qui change la BOM, substitution Achats PP) alors que
+ * la colonne M du planning dit le dossier fait (MY+EX, OK REFAB, OK MODIF) pose une alerte
+ * rouge et part par mail a production@ (+ Jerome si Methodes). Bloc rouge en tete pour les
+ * Methodes, la Production et la direction ; on l eteint ici, par un vrai clic :
+ * « Dossier mis a jour » ou « Pas d impact ». Le lien du mail ne traite rien tout seul
+ * (Mailinblack ouvre les liens pour les analyser).
+ * Workflow n8n « PP — FabStory : alerte dossier deja fait v1.0 ». */
+const APP_VERSION = "1.49";
+const APP_DATE    = "02/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
 
@@ -971,6 +980,8 @@ function rendre() {
   // CLIENT REÇUES PAR MAIL, en tête. Le client répond dans le fil du mail FabStory au lieu de
   // cliquer sur sa page ; Claude lit sa réponse et propose point par point. Rien n entre dans
   // FabStory sans le geste de celui qui a posé la question. Tout le monde peut en avoir.
+  // v1.49 : l alerte « dossier déjà fait », tout en tête pour Méthodes, Production et direction.
+  if (voitAlertesDossier()) h += '<section id="bloc-alertes-dossier" style="display:none"></section>';
   h += '<section id="bloc-repmail" style="display:none"></section>';
   if (voitLesDemandesDePrix()) h += '<section id="bloc-demandes"></section>';
   if (voitLesAffaires()) {
@@ -1028,6 +1039,7 @@ function rendre() {
   // v1.31 : l équaliseur se branche sur la grille et se remplit à mesure que les blocs
   // répondent. À poser APRÈS l écriture de #app : la grille vient d être recréée.
   suivreLaCharge();
+  if (voitAlertesDossier()) chargerAlertesDossier();
   chargerRepMail();
   if (voitLesDemandesDePrix()) chargerDemandes();
   if (voitLesAchats()) chargerAR();
@@ -2425,6 +2437,90 @@ async function deciderAR(po, geste) {
  *   Ce n est pas une réponse → la proposition disparaît, rien n est écrit
  * Au bout de 2 jours ouvrés sans geste, le filet qualité relance l auteur.
  * ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------
+ * v1.49 (02/12/2026) — ALERTE « DOSSIER DÉJÀ FAIT »
+ * Source : workflow « PP — FabStory : alerte dossier déjà fait v1.0 ». Chaque ligne est une
+ * entrée FabStory arrivée après que le dossier a été fait. Deux gestes, signés :
+ *   Dossier mis à jour   le dossier a été repris
+ *   Pas d impact         vu, rien à changer
+ * Rouge : c est un dossier faux tant que personne ne l a regardé.
+ * ------------------------------------------------------------------ */
+const ALERTES_LIRE  = 'https://protoprocess.app.n8n.cloud/webhook/pp-alertes-dossier-liste';
+const ALERTES_GESTE = 'https://protoprocess.app.n8n.cloud/webhook/pp-alerte-dossier-geste';
+function voitAlertesDossier() { const p = POLE_DE[MOI]; return p === 'methodes' || p === 'production' || p === 'direction'; }
+
+async function chargerAlertesDossier() {
+  const z = document.getElementById('bloc-alertes-dossier');
+  if (!z) return;
+  try {
+    const r = await fetch(ALERTES_LIRE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                          body: JSON.stringify({ source: 'ma-gestion-de-projets', version: APP_VERSION, qui: MOI }) });
+    if (!r.ok) throw new Error('réponse ' + r.status);
+    const d = await r.json();
+    const l = (d && d.alertes) || [];
+    if (!l.length) { z.style.display = 'none'; z.innerHTML = ''; return; }
+    z.style.display = '';
+    z.innerHTML = blocAlertesDossier(l);
+    if (location.hash === '#alertes-dossier') z.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    z.style.display = '';
+    z.innerHTML = '<div class="msg err">Les alertes « dossier déjà fait » n ont pas pu être lues ('
+                + esc(e.message) + '). Le reste de la page est à jour.</div>';
+  }
+}
+
+function blocAlertesDossier(l) {
+  let h = '<a id="alertes-dossier"></a>' + entete('t-urg', '', 'ALERTE : DOSSIER DÉJÀ FAIT', l.length, '');
+  h += capper(l.map(ligneAlerteDossier), 'alerte');
+  return h;
+}
+
+function ligneAlerteDossier(x) {
+  const a = x.alerte_dossier || {};
+  const lig = (a.lignes || [])[0] || {};
+  const quoi = a.quoi || (x.type === 'reponse_client' ? 'Réponse du client' : 'Entrée FabStory');
+  const qui = a.qui || x.auteur || '';
+  let h = '<div class="row rouge" id="ad-' + Number(x.id) + '">';
+  h += '<div class="l1"><span class="so">' + esc(a.so || lig.so || '') + '</span>';
+  h += '<span class="sep">·</span><span class="cli">' + esc(x.nom_client || '') + ' · ' + esc(lig.carte || x.ref_carte || '') + '</span>';
+  if (a.fab_en_cours) h += '<span class="badge b-rouge">FAB EN COURS</span>';
+  h += '<span class="badge b-rouge">colonne M : ' + esc(lig.prog || '?') + '</span></div>';
+  h += '<div class="l2">';
+  h += '<span class="pastille p-rouge">' + esc(quoi) + (qui ? ' · ' + esc(qui) : '') + ' · ' + frDate(x.alerte_dossier_le) + '</span>';
+  if (x.repere || x.mpn) h += '<span class="pastille p-gris">' + esc([x.repere ? 'Rep. ' + x.repere : '', x.mpn ? 'Réf. ' + x.mpn : ''].filter(Boolean).join(' · ')) + '</span>';
+  h += '<span class="quoi">' + esc(String(x.texte || '').slice(0, 140)) + '</span>';
+  h += '<span class="acts">';
+  h += '<button class="btn-p" onclick="gesteAlerteDossier(' + Number(x.id) + ',\'mis_a_jour\')">Dossier mis à jour</button>';
+  h += '<button class="btn-s" onclick="gesteAlerteDossier(' + Number(x.id) + ',\'pas_d_impact\')">Pas d impact</button>';
+  h += '<a class="btn-s" href="commercial/fabstory/?produit=' + encodeURIComponent(x.produit_id) + '" target="_blank" rel="noopener">Ouvrir la carte</a>';
+  h += '<button class="btn-s" onclick="plier(this)">Détail</button>';
+  h += '</span></div>';
+  h += '<div class="detail">';
+  h += '<div class="refs" style="white-space:pre-wrap">' + esc(x.texte || '') + '</div>';
+  (a.lignes || []).forEach(g => {
+    h += '<div class="refs"><b>Planning :</b> ' + esc([g.so, 'statut ' + (g.statut || '?'), 'colonne M ' + (g.prog || '?'),
+          g.prochain ? 'prochain ' + g.prochain : '', g.lot || ''].filter(Boolean).join(' · ')) + '</div>';
+  });
+  h += '</div></div>';
+  return h;
+}
+
+async function gesteAlerteDossier(id, geste) {
+  const ligne = document.getElementById('ad-' + id);
+  const btns = ligne ? ligne.querySelectorAll('button') : [];
+  btns.forEach(b => b.disabled = true);
+  try {
+    const r = await fetch(ALERTES_GESTE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify({ source: 'ma-gestion-de-projets', version: APP_VERSION, id, geste, qui: MOI }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.motif || 'refusé');
+    chargerAlertesDossier();
+  } catch (e) {
+    btns.forEach(b => b.disabled = false);
+    alert('Le geste n a pas abouti : ' + e.message);
+  }
+}
+
 const REPMAIL_LIRE  = 'https://protoprocess.app.n8n.cloud/webhook/pp-reponses-mail-liste';
 const REPMAIL_GESTE = 'https://protoprocess.app.n8n.cloud/webhook/pp-reponses-mail-geste';
 
