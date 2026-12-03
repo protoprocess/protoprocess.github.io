@@ -649,7 +649,8 @@ body.pp-maj .pp-maj-pastille{display:block}
 /* v1.55 (03/12/2026, go Olivier, consommation n8n, phase 2) : l appel groupé lit aussi le service
  * « points à traiter » et les blocs Alertes dossier, Backorder (liste et à arbitrer), Dossiers
  * méthodes, Charge CMS et Divers. Avec la mémoire du navigateur, TOUTE la page s affiche
- * tout de suite ; la mise à jour arrive en un seul appel (une dizaine de secondes au pire). */
+ * tout de suite ; la mise à jour arrive en un seul appel (une dizaine de secondes au pire).
+ * Commandes à facturer comprises (14 lectures en un appel). */
 const APP_VERSION = "1.55";
 const APP_DATE    = "03/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
@@ -683,7 +684,8 @@ const BORD_GROUPE = {             // webhook du bloc -> fonction qui l affiche
   'pp-po-liste': 'chargerPoRattacher',       'pp-reponses-mail-liste': 'chargerRepMail',
   'pp-alertes-dossier-liste': 'chargerAlertesDossier', 'pp-backorder-a-decider': 'chargerArbitrage',
   'pp-backorder-liste': 'chargerBackorder',  'pp-dossiers-methodes': 'chargerDossiers',
-  'pp-charge-cms': 'chargerChargeCms',       'pp-divers-liste': 'chargerDivers'
+  'pp-charge-cms': 'chargerChargeCms',       'pp-divers-liste': 'chargerDivers',
+  'pp-facturer-liste': 'chargerFacturer'
 };
 const BORD_SERVICE = 'pp-points-a-traiter', BORD_FRAIS_MAX = 20000;
 const BORD_CACHE = 'pp_bord_cache_v1', BORD_BASCULES = 'pp_bord_bascules';
