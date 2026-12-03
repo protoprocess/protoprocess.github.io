@@ -622,8 +622,14 @@ section.charge{margin-top:16px}
 /* v1.51 (02/12/2026, go Olivier) : bloc P.O. SANS AFFAIRE — le SO proposé par le balayage
  * du matin (PP — PO a rattacher v1.3) est pré-rempli, avec son « pourquoi » en clair ;
  * plusieurs SO acceptés (« SO2609-482, SO2609-483 ») — voir lignePoRattacher(). */
-const APP_VERSION = "1.51";
-const APP_DATE    = "02/12/2026";
+/* v1.52 (03/12/2026, go Olivier) : la courbe DEVIS DANS LES TEMPS devient une vraie mesure.
+ * Avant, elle ne comptait que les fils restés NON LUS 2 jours ouvrés : un devis traité vite
+ * n'y entrait jamais, d'où 5 % (2 sur 42). Désormais (n8n « PP — Délai de réponse devis
+ * (mesure) » v1.0, table devis_delai) : départ = réception du mail client rattaché au devis
+ * Odoo + 0,5 jour, fin = 1er envoi du PDF du devis depuis Odoo ; dans les temps = 2 jours
+ * ouvrés (48 h), 4 si RFQ PCB ; pauses « Attente réponse / fichier » déduites. */
+const APP_VERSION = "1.52";
+const APP_DATE    = "03/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
 
@@ -1186,9 +1192,9 @@ function rafraichirBouton(btn) {
  * flottaison.
  *
  * MA PILE               ce qui attend un geste, jour par jour (photo de 6h10).
- * MES DEVIS DANS LES TEMPS  départ = jour d arrivée du mail + 0,5 jour, fin = jour où le
- *                       fil sort du bloc. Dans les temps = 2 jours ouvrés ou moins.
- *                       La mesure a commencé le 02/11/2026 : la courbe se remplit ensuite.
+ * MES DEVIS DANS LES TEMPS  v1.52 : départ = réception du mail client (+ 0,5 jour), fin =
+ *                       1er envoi du devis depuis Odoo. Dans les temps = 2 jours ouvrés ou
+ *                       moins, 4 si RFQ PCB. Recalculé depuis le 02/11/2026.
  * LIVRAISONS À L HEURE  courbe d ÉQUIPE, pas personnelle (décision Olivier du 02/11/2026) :
  *                       passé quelques jours, le SO quitte le planning et plus rien ne dit
  *                       qui le portait — 55 lignes sur 60 non attribuables sur 6 semaines.
@@ -1474,13 +1480,17 @@ function bandeCourbes(d) {
     const vals = devis.map(s => Math.round(s.ok / Math.max(1, s.n) * 100));
     const n = devis.reduce((t, s) => t + s.n, 0);
     const ok = devis.reduce((t, s) => t + s.ok, 0);
+    // v1.52 : devis_hors = devis envoyés qu'on ne relie à aucun mail client (refab, devis
+    // monté à la main) — hors mesure, mais comptés pour qu'on voie ce qui échappe.
+    const hors = Number((d && d.devis_hors) || 0);
     h += carteCourbe('DEVIS DANS LES TEMPS',
                      n ? Math.round(ok / n * 100) + ' <span>%</span>' : '—',
-                     n ? n + ' demande' + (n > 1 ? 's' : '') + ' traitée' + (n > 1 ? 's' : '')
-                       : 'mesure commencée le ' + frDate(d.devis_depuis),
+                     n ? n + ' devis envoyé' + (n > 1 ? 's' : '') + (hors ? ' · ' + hors + ' hors mesure' : '')
+                       : 'mesure depuis le ' + frDate(d.devis_depuis),
                      vals, 100, '#3b7ea1',
-                     'Délai entre le mail du client et le moment où le fil sort de « mes devis à traiter ». '
-                     + 'Dans les temps = 2 jours ouvrés ou moins.');
+                     'Délai entre la réception du mail client et le premier envoi du devis depuis Odoo. '
+                     + 'Dans les temps = 2 jours ouvrés ou moins (4 si RFQ PCB), pauses « Attente réponse / fichier » déduites.'
+                     + (hors ? ' Hors mesure : devis sans mail client rattaché dans Odoo.' : ''));
   }
 
   // v1.20 : les livraisons passent de la COURBE a l ANNEAU (decision Olivier du 02/11).
