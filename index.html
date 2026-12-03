@@ -628,7 +628,9 @@ section.charge{margin-top:16px}
  * (mesure) » v1.0, table devis_delai) : départ = réception du mail client rattaché au devis
  * Odoo + 0,5 jour, fin = 1er envoi du PDF du devis depuis Odoo ; dans les temps = 2 jours
  * ouvrés (48 h), 4 si RFQ PCB ; pauses « Attente réponse / fichier » déduites. */
-const APP_VERSION = "1.52";
+/* v1.53 (03/12/2026, go Olivier, consommation n8n) : plus de double relecture quand l onglet
+ * redevient visible au moment de la relecture automatique (voir tic()). */
+const APP_VERSION = "1.53";
 const APP_DATE    = "03/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
@@ -1163,8 +1165,12 @@ async function rafraichirAffaires() {
 function tic() {
   if (!peutRafraichir()) return;
   const now = Date.now();
-  if (now - DERNIERE_MAJ >= RYTHME.page - 5000) { rafraichir(); DERNIERES_AFFAIRES = now; return; }
-  if (rdvAffairesDu()) { rafraichirAffaires(); }
+  // v1.53 (03/12/2026) : l heure est notee AVANT l appel. Avant, elle ne l etait qu au retour de
+  // la reponse : si l onglet redevenait visible pendant que la relecture de l heure partait, les
+  // deux declenchements voyaient l ancienne heure et relisaient tout deux fois (vu le 02/12 a
+  // 14h24 : chaque bloc appele deux fois a la meme seconde, soit ~12 executions n8n de trop).
+  if (now - DERNIERE_MAJ >= RYTHME.page - 5000) { DERNIERE_MAJ = now; DERNIERES_AFFAIRES = now; rafraichir(); return; }
+  if (rdvAffairesDu()) { DERNIERES_AFFAIRES = now; rafraichirAffaires(); }
   if (now - DERNIER_DIVERS >= RYTHME.divers - 5000) { DERNIER_DIVERS = now; chargerDivers(); }
 }
 setInterval(tic, 60 * 1000);
