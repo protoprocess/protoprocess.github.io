@@ -438,6 +438,14 @@ section.charge{margin-top:16px}
   padding:10px 20px;border-radius:24px;transition:transform .3s ease;z-index:99;
   box-shadow:0 4px 14px rgba(20,40,10,.2)}
 .toast.on{transform:translateX(-50%) translateY(0)}
+/* v1.54 : pendant la mise à jour qui suit l affichage depuis la mémoire du navigateur,
+   les boutons sont inactifs (on ne clique pas sur une donnée peut-être dépassée). */
+body.pp-maj #app button, body.pp-maj #app input, body.pp-maj #app select,
+body.pp-maj #app textarea, body.pp-maj #app a[onclick]{pointer-events:none;opacity:.55}
+.pp-maj-pastille{position:fixed;bottom:16px;right:16px;z-index:98;display:none;
+  background:var(--ppblue-bg);border:1px solid #cfe3e7;color:var(--ppblue);
+  font-size:12px;font-weight:600;padding:7px 14px;border-radius:20px}
+body.pp-maj .pp-maj-pastille{display:block}
 </style>
 </head>
 <body>
@@ -465,6 +473,7 @@ section.charge{margin-top:16px}
   </div>
 </div>
 <div class="wrap" id="app"></div>
+<div class="pp-maj-pastille"><i class="ti ti-loader"></i> Mise à jour… boutons inactifs quelques secondes</div>
 <div class="toast" id="toast">Traité</div>
 
 <script>
@@ -630,7 +639,14 @@ section.charge{margin-top:16px}
  * ouvrés (48 h), 4 si RFQ PCB ; pauses « Attente réponse / fichier » déduites. */
 /* v1.53 (03/12/2026, go Olivier, consommation n8n) : plus de double relecture quand l onglet
  * redevient visible au moment de la relecture automatique (voir tic()). */
-const APP_VERSION = "1.53";
+/* v1.54 (03/12/2026, go Olivier, consommation n8n) : les lectures des blocs Courbes, Demandes de
+ * prix, AR fournisseur, AR client, P.O. sans affaire et Réponses par mail partent en UN seul appel
+ * (n8n « PP — Tableau de bord : appel groupé (page) », pp-bord-tout) au lieu de six. Au chargement,
+ * la dernière version gardée dans le navigateur (moins de 24 h) s affiche tout de suite, puis la
+ * mise à jour arrive ; boutons inactifs entre les deux. Si l appel groupé échoue ou dépasse 30 s,
+ * la page revient aux appels séparés comme avant (compté pour le témoin R-BORD-APPEL-GROUPE).
+ * Voir REGROUPEUR ci-dessous : aucune fonction de bloc n a été modifiée. */
+const APP_VERSION = "1.54";
 const APP_DATE    = "03/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
@@ -650,6 +666,87 @@ const CLE_MOI  = 'pp_ma_gestion_qui';
 const CLE_PERSONNE = 'pp_personne';
 const SB_URL = 'https://gzljssjjrqbxgnxugiqu.supabase.co/rest/v1';
 const SB_KEY = 'sb_publishable_2-umPRDkyFtqcHhaqWAMoA_5IerFc0O';
+
+/* ---------- v1.54 REGROUPEUR : six lectures de blocs en un seul appel n8n ----------
+   Se place devant fetch (après pp-acces.js, qui ajoute le code d accès) : les fonctions
+   chargerXxx() ne changent pas. Les lectures parties dans le même instant sont regroupées
+   vers pp-bord-tout ; un bloc que l appel groupé ne sait pas lire est relu par son webhook. */
+const BORD_TOUT = 'https://protoprocess.app.n8n.cloud/webhook/pp-bord-tout';
+const BORD_GROUPE = {             // webhook du bloc -> fonction qui l affiche
+  'pp-courbes-liste': 'chargerCourbes',      'pp-devis-a-prendre': 'chargerDemandes',
+  'pp-ar-liste': 'chargerAR',                'pp-arclient-liste': 'chargerArClient',
+  'pp-po-liste': 'chargerPoRattacher',       'pp-reponses-mail-liste': 'chargerRepMail'
+};
+const BORD_CACHE = 'pp_bord_cache_v1', BORD_BASCULES = 'pp_bord_bascules';
+const BORD_CACHE_MAX = 24 * 3600 * 1000, BORD_DELAI = 30000;
+(function () {
+  const fetchAvant = window.fetch.bind(window);
+  let file = [], minuteur = null, premier = true, attendus = 0, garde = null;
+  const frais = {};               // donnée fraîche à servir une fois, au 2e affichage
+  const chemin = u => { const m = String(u || '').match(/\/webhook\/([a-z0-9-]+)/i); return m ? m[1] : ''; };
+  const lire = t => { try { return JSON.parse(t || '{}') || {}; } catch (e) { return {}; } };
+  const cleDe = (ch, corps) => { const c = Object.assign({}, corps); delete c.version; delete c.source;
+                                 return ch + '|' + JSON.stringify(c); };
+  const cacheLu = () => { try { return JSON.parse(localStorage.getItem(BORD_CACHE) || '{}') || {}; } catch (e) { return {}; } };
+  const cacheEcrit = (cle, d) => { try { const c = cacheLu(); c[cle] = { t: Date.now(), d };
+                                   localStorage.setItem(BORD_CACHE, JSON.stringify(c)); } catch (e) {} };
+  const reponse = d => new Response(JSON.stringify(d), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const jour = () => new Date().toISOString().slice(0, 10);
+  const bascules = () => { try { const b = JSON.parse(localStorage.getItem(BORD_BASCULES) || '{}');
+                                 return b.jour === jour() ? (b.n || 0) : 0; } catch (e) { return 0; } };
+  const basculer = () => { try { localStorage.setItem(BORD_BASCULES, JSON.stringify({ jour: jour(), n: bascules() + 1 })); } catch (e) {} };
+  function finMaj() { attendus = 0; clearTimeout(garde); document.body.classList.remove('pp-maj'); }
+  function livrer(x, d) {         // d : donnée fraîche, ou null si la lecture a échoué
+    if (!x.enCache) return;
+    if (d != null) { frais[x.cle] = d; try { const f = window[BORD_GROUPE[x.ch]]; if (typeof f === 'function') f(); } catch (e) {} }
+    if (--attendus <= 0) finMaj();
+  }
+  function separe(x) {            // l appel séparé, comme avant la v1.54
+    fetchAvant(x.url, x.init).then(r => {
+      if (r.ok) r.clone().json().then(d => { cacheEcrit(x.cle, d); livrer(x, d); }).catch(() => livrer(x, null));
+      else livrer(x, null);
+      if (!x.enCache) x.ok(r);
+    }).catch(e => { livrer(x, null); if (!x.enCache) x.ko(e); });
+  }
+  async function envoyer() {
+    const lot = file; file = []; minuteur = null; premier = false;
+    if (lot.length < 2) { lot.forEach(separe); return; }   // un seul bloc : rien à regrouper
+    let res = null;
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), BORD_DELAI);
+    try {
+      const r = await fetchAvant(BORD_TOUT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ac.signal,
+        body: JSON.stringify({ source: 'tableau-de-bord', version: APP_VERSION, qui: (typeof MOI !== 'undefined' && MOI) || '',
+                               bascules: bascules(), requetes: lot.map((x, i) => ({ cle: String(i), chemin: x.ch, corps: x.corps })) }) });
+      if (r.ok) res = (await r.json()).resultats || null;
+    } catch (e) {}
+    clearTimeout(t);
+    if (!res) basculer();
+    lot.forEach((x, i) => {
+      const v = res && res[String(i)];
+      if (v && v.ok) { cacheEcrit(x.cle, v.data); if (x.enCache) livrer(x, v.data); else x.ok(reponse(v.data)); }
+      else separe(x);
+    });
+  }
+  window.fetch = function (url, init) {
+    const ch = chemin(typeof url === 'string' ? url : (url && url.url));
+    if (!BORD_GROUPE[ch] || !init || String(init.method || '').toUpperCase() !== 'POST') return fetchAvant(url, init);
+    const corps = lire(init.body), cle = cleDe(ch, corps);
+    if (cle in frais) { const d = frais[cle]; delete frais[cle]; return Promise.resolve(reponse(d)); }
+    return new Promise((ok, ko) => {
+      const x = { url, init, ch, corps, cle, ok, ko, enCache: false };
+      if (premier) {
+        const c = cacheLu()[cle];
+        if (c && Date.now() - c.t <= BORD_CACHE_MAX) {
+          x.enCache = true; attendus++; ok(reponse(c.d));         // affichage immédiat
+          document.body.classList.add('pp-maj');
+          clearTimeout(garde); garde = setTimeout(finMaj, BORD_DELAI + 5000);   // jamais bloqué
+        }
+      }
+      file.push(x);
+      if (!minuteur) minuteur = setTimeout(envoyer, 40);
+    });
+  };
+})();
 
 /* ---------- repris de l ancien hub (v1.19) ---------- */
 
