@@ -646,7 +646,11 @@ body.pp-maj .pp-maj-pastille{display:block}
  * mise à jour arrive ; boutons inactifs entre les deux. Si l appel groupé échoue ou dépasse 30 s,
  * la page revient aux appels séparés comme avant (compté pour le témoin R-BORD-APPEL-GROUPE).
  * Voir REGROUPEUR ci-dessous : aucune fonction de bloc n a été modifiée. */
-const APP_VERSION = "1.54";
+/* v1.55 (03/12/2026, go Olivier, consommation n8n, phase 2) : l appel groupé lit aussi le service
+ * « points à traiter » et les blocs Alertes dossier, Backorder (liste et à arbitrer), Dossiers
+ * méthodes, Charge CMS et Divers. Avec la mémoire du navigateur, TOUTE la page s affiche
+ * tout de suite ; la mise à jour arrive en un seul appel (une dizaine de secondes au pire). */
+const APP_VERSION = "1.55";
 const APP_DATE    = "03/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
@@ -673,16 +677,22 @@ const SB_KEY = 'sb_publishable_2-umPRDkyFtqcHhaqWAMoA_5IerFc0O';
    vers pp-bord-tout ; un bloc que l appel groupé ne sait pas lire est relu par son webhook. */
 const BORD_TOUT = 'https://protoprocess.app.n8n.cloud/webhook/pp-bord-tout';
 const BORD_GROUPE = {             // webhook du bloc -> fonction qui l affiche
+  'pp-points-a-traiter': 'rafraichir',       // v1.55 : le service redessine toute la page
   'pp-courbes-liste': 'chargerCourbes',      'pp-devis-a-prendre': 'chargerDemandes',
   'pp-ar-liste': 'chargerAR',                'pp-arclient-liste': 'chargerArClient',
-  'pp-po-liste': 'chargerPoRattacher',       'pp-reponses-mail-liste': 'chargerRepMail'
+  'pp-po-liste': 'chargerPoRattacher',       'pp-reponses-mail-liste': 'chargerRepMail',
+  'pp-alertes-dossier-liste': 'chargerAlertesDossier', 'pp-backorder-a-decider': 'chargerArbitrage',
+  'pp-backorder-liste': 'chargerBackorder',  'pp-dossiers-methodes': 'chargerDossiers',
+  'pp-charge-cms': 'chargerChargeCms',       'pp-divers-liste': 'chargerDivers'
 };
+const BORD_SERVICE = 'pp-points-a-traiter', BORD_FRAIS_MAX = 20000;
 const BORD_CACHE = 'pp_bord_cache_v1', BORD_BASCULES = 'pp_bord_bascules';
 const BORD_CACHE_MAX = 24 * 3600 * 1000, BORD_DELAI = 30000;
 (function () {
   const fetchAvant = window.fetch.bind(window);
-  let file = [], minuteur = null, premier = true, attendus = 0, garde = null;
-  const frais = {};               // donnée fraîche à servir une fois, au 2e affichage
+  let file = [], minuteur = null, premier = true, attendus = 0, garde = null, tick = false;
+  const frais = {};               // donnée fraîche à servir une fois, au 2e affichage ({ d, t })
+  const aRelancer = new Set();    // blocs dont la donnée fraîche attend d être affichée
   const chemin = u => { const m = String(u || '').match(/\/webhook\/([a-z0-9-]+)/i); return m ? m[1] : ''; };
   const lire = t => { try { return JSON.parse(t || '{}') || {}; } catch (e) { return {}; } };
   const cleDe = (ch, corps) => { const c = Object.assign({}, corps); delete c.version; delete c.source;
@@ -698,8 +708,20 @@ const BORD_CACHE_MAX = 24 * 3600 * 1000, BORD_DELAI = 30000;
   function finMaj() { attendus = 0; clearTimeout(garde); document.body.classList.remove('pp-maj'); }
   function livrer(x, d) {         // d : donnée fraîche, ou null si la lecture a échoué
     if (!x.enCache) return;
-    if (d != null) { frais[x.cle] = d; try { const f = window[BORD_GROUPE[x.ch]]; if (typeof f === 'function') f(); } catch (e) {} }
-    if (--attendus <= 0) finMaj();
+    if (d != null) { frais[x.cle] = { d, t: Date.now() }; aRelancer.add(x.ch); }
+    attendus--;
+    if (!tick) { tick = true; setTimeout(relancer, 0); }
+  }
+  // v1.55 : tout ce qui est arrivé ensemble est affiché ensemble. Si le service en fait partie,
+  // rafraichir() redessine la page et rappelle les blocs, qui trouvent leur donnée fraîche.
+  function relancer() {
+    tick = false;
+    const l = [...aRelancer]; aRelancer.clear();
+    try {
+      if (l.includes(BORD_SERVICE) && typeof window.rafraichir === 'function') window.rafraichir();
+      else l.forEach(ch => { const f = window[BORD_GROUPE[ch]]; if (typeof f === 'function') f(); });
+    } catch (e) {}
+    if (attendus <= 0) finMaj();
   }
   function separe(x) {            // l appel séparé, comme avant la v1.54
     fetchAvant(x.url, x.init).then(r => {
@@ -731,7 +753,10 @@ const BORD_CACHE_MAX = 24 * 3600 * 1000, BORD_DELAI = 30000;
     const ch = chemin(typeof url === 'string' ? url : (url && url.url));
     if (!BORD_GROUPE[ch] || !init || String(init.method || '').toUpperCase() !== 'POST') return fetchAvant(url, init);
     const corps = lire(init.body), cle = cleDe(ch, corps);
-    if (cle in frais) { const d = frais[cle]; delete frais[cle]; return Promise.resolve(reponse(d)); }
+    if (cle in frais) {
+      const f = frais[cle]; delete frais[cle];
+      if (Date.now() - f.t <= BORD_FRAIS_MAX) return Promise.resolve(reponse(f.d));
+    }
     return new Promise((ok, ko) => {
       const x = { url, init, ch, corps, cle, ok, ko, enCache: false };
       if (premier) {
