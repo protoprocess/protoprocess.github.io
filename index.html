@@ -651,8 +651,11 @@ body.pp-maj .pp-maj-pastille{display:block}
  * méthodes, Charge CMS et Divers. Avec la mémoire du navigateur, TOUTE la page s affiche
  * tout de suite ; la mise à jour arrive en un seul appel (une dizaine de secondes au pire).
  * Commandes à facturer comprises (14 lectures en un appel). */
-const APP_VERSION = "1.55";
-const APP_DATE    = "03/12/2026";
+/* v1.56 (14/12/2026, go Olivier) : alertes « dossier déjà fait » regroupées PAR CARTE. Une ligne
+ * par carte, avec le nombre d entrées et le détail de chacune ; un seul geste « Dossier mis à
+ * jour » / « Pas d impact » éteint toutes les alertes ouvertes de la carte (workflow v1.4). */
+const APP_VERSION = "1.56";
+const APP_DATE    = "14/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
 
@@ -2618,25 +2621,40 @@ async function chargerAlertesDossier() {
 }
 
 function blocAlertesDossier(l) {
-  let h = '<a id="alertes-dossier"></a>' + entete('t-urg', '', 'ALERTE : DOSSIER DÉJÀ FAIT', l.length, '');
-  h += capper(l.map(ligneAlerteDossier), 'alerte');
+  // v1.56 : une ligne par carte (les entrées d une même carte sont regroupées, la plus ancienne en tête).
+  const cartes = [], parCarte = {};
+  l.forEach(x => {
+    const k = String(x.produit_id);
+    if (!parCarte[k]) { parCarte[k] = []; cartes.push(k); }
+    parCarte[k].push(x);
+  });
+  let h = '<a id="alertes-dossier"></a>' + entete('t-urg', '', 'ALERTE : DOSSIER DÉJÀ FAIT', cartes.length, '');
+  h += capper(cartes.map(k => ligneAlerteDossier(parCarte[k])), 'alerte');
   return h;
 }
 
-function ligneAlerteDossier(x) {
+function ligneAlerteDossier(groupe) {
+  const x = groupe[0];
   const a = x.alerte_dossier || {};
   const lig = (a.lignes || [])[0] || {};
-  const quoi = a.quoi || (x.type === 'reponse_client' ? 'Réponse du client' : 'Entrée FabStory');
-  const qui = a.qui || x.auteur || '';
+  const fab = groupe.some(g => (g.alerte_dossier || {}).fab_en_cours);
+  const quoiDe = g => { const b = g.alerte_dossier || {}; return b.quoi || (g.type === 'reponse_client' ? 'Réponse du client' : 'Entrée FabStory'); };
+  const quiDe = g => (g.alerte_dossier || {}).qui || g.auteur || '';
   let h = '<div class="row rouge" id="ad-' + Number(x.id) + '">';
   h += '<div class="l1"><span class="so">' + esc(a.so || lig.so || '') + '</span>';
   h += '<span class="sep">·</span><span class="cli">' + esc(x.nom_client || '') + ' · ' + esc(lig.carte || x.ref_carte || '') + '</span>';
-  if (a.fab_en_cours) h += '<span class="badge b-rouge">FAB EN COURS</span>';
+  if (fab) h += '<span class="badge b-rouge">FAB EN COURS</span>';
   h += '<span class="badge b-rouge">colonne M : ' + esc(lig.prog || '?') + '</span></div>';
   h += '<div class="l2">';
-  h += '<span class="pastille p-rouge">' + esc(quoi) + (qui ? ' · ' + esc(qui) : '') + ' · ' + frDate(x.alerte_dossier_le) + '</span>';
-  if (x.repere || x.mpn) h += '<span class="pastille p-gris">' + esc([x.repere ? 'Rep. ' + x.repere : '', x.mpn ? 'Réf. ' + x.mpn : ''].filter(Boolean).join(' · ')) + '</span>';
-  h += '<span class="quoi">' + esc(String(x.texte || '').slice(0, 140)) + '</span>';
+  if (groupe.length > 1) {
+    h += '<span class="pastille p-rouge">' + groupe.length + ' entrées · depuis le ' + frDate(x.alerte_dossier_le) + '</span>';
+    h += '<span class="quoi">' + esc(groupe.map(g => quoiDe(g) + (g.mpn ? ' ' + g.mpn : '')).join(' · ').slice(0, 140)) + '</span>';
+  } else {
+    const qui = quiDe(x);
+    h += '<span class="pastille p-rouge">' + esc(quoiDe(x)) + (qui ? ' · ' + esc(qui) : '') + ' · ' + frDate(x.alerte_dossier_le) + '</span>';
+    if (x.repere || x.mpn) h += '<span class="pastille p-gris">' + esc([x.repere ? 'Rep. ' + x.repere : '', x.mpn ? 'Réf. ' + x.mpn : ''].filter(Boolean).join(' · ')) + '</span>';
+    h += '<span class="quoi">' + esc(String(x.texte || '').slice(0, 140)) + '</span>';
+  }
   h += '<span class="acts">';
   h += '<button class="btn-p" onclick="gesteAlerteDossier(' + Number(x.id) + ',\'mis_a_jour\')">Dossier mis à jour</button>';
   h += '<button class="btn-s" onclick="gesteAlerteDossier(' + Number(x.id) + ',\'pas_d_impact\')">Pas d impact</button>';
@@ -2644,10 +2662,15 @@ function ligneAlerteDossier(x) {
   h += '<button class="btn-s" onclick="plier(this)">Détail</button>';
   h += '</span></div>';
   h += '<div class="detail">';
-  h += '<div class="refs" style="white-space:pre-wrap">' + esc(x.texte || '') + '</div>';
-  (a.lignes || []).forEach(g => {
-    h += '<div class="refs"><b>Planning :</b> ' + esc([g.so, 'statut ' + (g.statut || '?'), 'colonne M ' + (g.prog || '?'),
-          g.prochain ? 'prochain ' + g.prochain : '', g.lot || ''].filter(Boolean).join(' · ')) + '</div>';
+  groupe.forEach(g => {
+    const qui = quiDe(g);
+    h += '<div class="refs" style="white-space:pre-wrap"><b>' + esc(quoiDe(g)) + (qui ? ' · ' + esc(qui) : '') + ' · ' + frDate(g.alerte_dossier_le) + '</b>'
+       + (g.repere || g.mpn ? ' · ' + esc([g.repere ? 'Rep. ' + g.repere : '', g.mpn ? 'Réf. ' + g.mpn : ''].filter(Boolean).join(' · ')) : '')
+       + '\n' + esc(g.texte || '') + '</div>';
+  });
+  (a.lignes || []).forEach(p => {
+    h += '<div class="refs"><b>Planning :</b> ' + esc([p.so, 'statut ' + (p.statut || '?'), 'colonne M ' + (p.prog || '?'),
+          p.prochain ? 'prochain ' + p.prochain : '', p.lot || ''].filter(Boolean).join(' · ')) + '</div>';
   });
   h += '</div></div>';
   return h;
