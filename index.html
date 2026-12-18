@@ -654,10 +654,12 @@ body.pp-maj .pp-maj-pastille{display:block}
 /* v1.56 (14/12/2026, go Olivier) : alertes « dossier déjà fait » regroupées PAR CARTE. Une ligne
  * par carte, avec le nombre d entrées et le détail de chacune ; un seul geste « Dossier mis à
  * jour » / « Pas d impact » éteint toutes les alertes ouvertes de la carte (workflow v1.4). */
-/* v1.58 (18/12/2026, décision Olivier) : même SO = 1 geste, les propositions d un même SO sont regroupées.
+/* v1.59 (18/12/2026, décision Olivier, lot 3) : NC À RÉPONDRE pour chacun (fiche ou 8D), tableau de bord bloqué
+ * au-delà de l échéance ; NC RÉPONDUES À LIRE pour OC (Accepter / Renvoyer). Voir chargerMesNc().
+ * v1.58 (18/12/2026, décision Olivier) : même SO = 1 geste, les propositions d un même SO sont regroupées.
  * v1.57 (18/12/2026, décision Olivier, lot 2 des NC bureau) : bloc « NC À VALIDER » en tête de page pour OC.
  * Voir chargerNcBureau(). */
-const APP_VERSION = "1.58";
+const APP_VERSION = "1.59";
 const APP_DATE    = "18/12/2026";
 document.getElementById('vbadge').textContent = "v" + APP_VERSION + " — " + APP_DATE;
 document.title = "Mon tableau de bord v" + APP_VERSION;
@@ -1127,6 +1129,7 @@ function rendre() {
   // cliquer sur sa page ; Claude lit sa réponse et propose point par point. Rien n entre dans
   // FabStory sans le geste de celui qui a posé la question. Tout le monde peut en avoir.
   // v1.49 : l alerte « dossier déjà fait », tout en tête pour Méthodes, Production et direction.
+  h += '<section id="bloc-mes-nc" style="display:none"></section>';
   if (voitNcBureau()) h += '<section id="bloc-nc-bureau" style="display:none"></section>';
   if (voitAlertesDossier()) h += '<section id="bloc-alertes-dossier" style="display:none"></section>';
   h += '<section id="bloc-repmail" style="display:none"></section>';
@@ -1186,6 +1189,7 @@ function rendre() {
   // v1.31 : l équaliseur se branche sur la grille et se remplit à mesure que les blocs
   // répondent. À poser APRÈS l écriture de #app : la grille vient d être recréée.
   suivreLaCharge();
+  chargerMesNc();
   if (voitNcBureau()) chargerNcBureau();
   if (voitAlertesDossier()) chargerAlertesDossier();
   chargerRepMail();
@@ -2594,6 +2598,153 @@ async function deciderAR(po, geste) {
  * Au bout de 2 jours ouvrés sans geste, le filet qualité relance l auteur.
  * ------------------------------------------------------------------ */
 /* ------------------------------------------------------------------
+ * v1.59 (18/12/2026, décision Olivier) — NC À RÉPONDRE (lot 3 des NC bureau)
+ * Chacun voit ici les NC validées par Olivier à son nom. 1re et 2e fois pour un même écart :
+ * fiche courte (3 questions). 3e fois et plus : 8D bureau (D2 à D7 ; D1 = la personne, D8 = Olivier).
+ * Au-delà de l échéance (validation + 5 jours ouvrés, hors fermetures), le tableau de bord est
+ * BLOQUÉ : seul le formulaire reste à l écran tant que la réponse n est pas envoyée.
+ * Olivier lit la réponse : Accepter (NC soldée, case F07 cochée) ou Renvoyer (+5 jours ouvrés).
+ * Workflow « PP — NC bureau : réponses v1.0 » (webhook pp-nc-reponse). Pas de mail (choix d Olivier).
+ * Le texte tapé est gardé sur le poste tant qu il n est pas envoyé.
+ * ------------------------------------------------------------------ */
+const NC_REPONSE = 'https://protoprocess.app.n8n.cloud/webhook/pp-nc-reponse';
+const NC_CHAMPS = {
+  fiche: [['quoi', 'Qu est-ce qui s est passé ?'], ['pourquoi', 'Pourquoi ?'], ['change', 'Qu est-ce que je change pour que ça ne se reproduise pas ?']],
+  '8d': [['d2', 'D2 · Le problème : quoi, où, quand, combien'], ['d3', 'D3 · Action immédiate : ce que j ai fait tout de suite'],
+         ['d4', 'D4 · Causes : pourquoi, et encore pourquoi (5 pourquoi)'], ['d5', 'D5 · Action corrective choisie'],
+         ['d6', 'D6 · Mise en place : qui fait quoi, pour quand'], ['d7', 'D7 · Ce que je change pour que ça ne revienne pas']]
+};
+const ncBrouillon = (nc, c) => { try { return localStorage.getItem('pp_nc_' + nc + '_' + c) || ''; } catch (e) { return ''; } };
+function ncGarder(el) { try { localStorage.setItem('pp_nc_' + el.dataset.nc + '_' + el.dataset.c, el.value); } catch (e) {} }
+
+async function chargerMesNc() {
+  const z = document.getElementById('bloc-mes-nc');
+  if (!MOI) return;
+  try {
+    const r = await fetch(NC_REPONSE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ action: 'mes_nc', qui: MOI, source: 'ma-gestion-de-projets', version: APP_VERSION }) });
+    if (!r.ok) throw new Error('réponse ' + r.status);
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.motif || 'refusé');
+    const l = d.nc || [];
+    const bloque = l.some(x => x.bloquante);
+    let ov = document.getElementById('nc-blocage');
+    if (bloque) {
+      if (!ov) { ov = document.createElement('div'); ov.id = 'nc-blocage'; document.body.appendChild(ov); }
+      ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:#fff;overflow:auto;padding:28px 18px';
+      ov.innerHTML = '<div style="max-width:900px;margin:0 auto">'
+        + '<div class="msg err" style="font-size:15px;margin-bottom:14px"><b>Ton tableau de bord est bloqué.</b> '
+        + 'Une NC attend ta réponse depuis plus de 5 jours ouvrés. Réponds ci-dessous pour retrouver ta page.</div>'
+        + blocMesNc(l) + '</div>';
+      document.body.style.overflow = 'hidden';
+      if (z) { z.style.display = 'none'; z.innerHTML = ''; }
+      return;
+    }
+    if (ov) { ov.remove(); document.body.style.overflow = ''; }
+    if (!z) return;
+    if (!l.length) { z.style.display = 'none'; z.innerHTML = ''; return; }
+    z.style.display = '';
+    z.innerHTML = blocMesNc(l);
+  } catch (e) {
+    if (z) { z.style.display = ''; z.innerHTML = '<div class="msg err">Tes NC n ont pas pu être lues (' + esc(e.message) + '). Le reste de la page est à jour.</div>'; }
+  }
+}
+
+function blocMesNc(l) {
+  let h = entete('t-urg', '', 'NC À RÉPONDRE', l.length, '');
+  l.forEach(x => {
+    const fmt = x.format === '8d' ? '8d' : 'fiche';
+    const depasse = !!x.bloquante;
+    h += '<div class="row rouge" id="mnc-' + esc(x.nc_numero) + '">';
+    h += '<div class="l1"><span class="so">' + esc(x.nc_numero) + '</span><span class="sep">·</span>'
+       + '<span class="cli">' + esc(x.so || '') + (x.carte ? ' · ' + esc(x.carte) : '') + (x.mpn ? ' · ' + esc(x.mpn) : '') + '</span>'
+       + '<span class="badge b-rouge">' + (fmt === '8d' ? '8D' : 'Fiche courte') + '</span></div>';
+    h += '<div class="l2"><span class="pastille ' + (depasse ? 'p-rouge' : 'p-orange') + '">'
+       + (depasse ? 'Échéance dépassée (' + frDate(x.echeance) + ')' : 'À répondre avant le ' + frDate(x.echeance)) + '</span>'
+       + (x.occurrence ? '<span class="pastille p-gris">' + (x.occurrence === 1 ? '1re' : x.occurrence + 'e') + ' fois pour cet écart</span>' : '') + '</div>';
+    h += '<div class="refs" style="white-space:pre-wrap;margin:6px 0">' + esc(x.description || '') + '</div>';
+    if (x.renvoi_commentaire) h += '<div class="msg" style="background:var(--ambre-bg);color:var(--ambre);margin:6px 0"><b>Renvoyée par Olivier :</b> ' + esc(x.renvoi_commentaire) + '</div>';
+    NC_CHAMPS[fmt].forEach(([c, lib]) => {
+      h += '<label style="display:block;font-size:12px;font-weight:700;margin:8px 0 3px">' + esc(lib) + '</label>'
+         + '<textarea rows="3" style="width:100%;box-sizing:border-box;font:inherit;padding:6px" data-nc="' + esc(x.nc_numero) + '" data-c="' + c + '" oninput="ncGarder(this)">'
+         + esc(ncBrouillon(x.nc_numero, c)) + '</textarea>';
+    });
+    h += '<div style="margin:8px 0 4px"><button class="btn-p" onclick="envoyerNc(\'' + esc(x.nc_numero) + '\',\'' + fmt + '\')">Envoyer ma réponse</button></div>';
+    h += '</div>';
+  });
+  return h;
+}
+
+async function envoyerNc(nc, fmt) {
+  const champs = document.querySelectorAll('textarea[data-nc="' + nc + '"]');
+  const reponse = {};
+  let manque = false;
+  champs.forEach(t => { reponse[t.dataset.c] = t.value.trim(); if (t.value.trim().length < 10) manque = true; });
+  if (manque) { alert('Chaque case doit être remplie (10 caractères au moins).'); return; }
+  const btn = document.querySelector('#mnc-' + CSS.escape(nc) + ' button');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(NC_REPONSE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ action: 'repondre', qui: MOI, nc_numero: nc, format: fmt, reponse, source: 'ma-gestion-de-projets', version: APP_VERSION }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.motif || 'refusé');
+    champs.forEach(t => { try { localStorage.removeItem('pp_nc_' + nc + '_' + t.dataset.c); } catch (e) {} });
+    alert('Réponse envoyée à Olivier.');
+    chargerMesNc();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    alert('La réponse n est pas partie : ' + e.message);
+  }
+}
+
+/* Côté Olivier : les NC répondues, à lire. Accepter = NC soldée et case F07 cochée ; Renvoyer = commentaire obligatoire. */
+function blocNcRepondues(l) {
+  if (!l || !l.length) return '';
+  let h = entete('t-crit', '', 'NC RÉPONDUES À LIRE', l.length, '');
+  l.forEach(x => {
+    const fmt = x.format === '8d' ? '8d' : 'fiche';
+    const rep = x.reponse || {};
+    h += '<div class="row orange" id="ncr-' + esc(x.nc_numero) + '">';
+    h += '<div class="l1"><span class="so">' + esc(x.nc_numero) + '</span><span class="sep">·</span>'
+       + '<span class="cli">' + esc(x.personne || '?') + ' · ' + esc(x.so || '') + (x.mpn ? ' · ' + esc(x.mpn) : '') + '</span>'
+       + '<span class="badge b-orange">' + (fmt === '8d' ? '8D' : 'Fiche courte') + '</span></div>';
+    h += '<div class="l2"><span class="pastille p-gris">répondu par ' + esc(x.repondu_par || '?') + ' le ' + frDate(x.repondu_le) + '</span>';
+    h += '<span class="acts"><button class="btn-p" onclick="gesteNcReponse(\'' + esc(x.nc_numero) + '\',\'accepter\')">Accepter</button>'
+       + '<button class="btn-s" onclick="gesteNcReponse(\'' + esc(x.nc_numero) + '\',\'renvoyer\')">Renvoyer</button>'
+       + '<button class="btn-s" onclick="plier(this)">Détail</button></span></div>';
+    h += '<div class="detail" style="display:block">';
+    NC_CHAMPS[fmt].forEach(([c, lib]) => {
+      h += '<div class="refs" style="white-space:pre-wrap"><b>' + esc(lib) + '</b>\n' + esc(rep[c] || '') + '</div>';
+    });
+    h += '<div class="refs" style="white-space:pre-wrap;color:var(--text2)"><b>L écart :</b>\n' + esc(x.description || '') + '</div>';
+    h += '</div></div>';
+  });
+  return h;
+}
+
+async function gesteNcReponse(nc, action) {
+  let commentaire = '';
+  if (action === 'renvoyer') {
+    commentaire = prompt('Ce qui manque dans la réponse (obligatoire) :') || '';
+    if (commentaire.trim().length < 3) return;
+  }
+  const ligne = document.getElementById('ncr-' + nc);
+  const btns = ligne ? ligne.querySelectorAll('button') : [];
+  btns.forEach(b => b.disabled = true);
+  try {
+    const r = await fetch(NC_REPONSE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ action, qui: MOI, nc_numero: nc, commentaire, source: 'ma-gestion-de-projets', version: APP_VERSION }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.motif || 'refusé');
+    if (action === 'accepter') alert(nc + ' soldée.' + (d.f07_coche_erreur ? ' Attention : ' + d.f07_coche_erreur : ' Case cochée au F07.'));
+    chargerNcBureau();
+  } catch (e) {
+    btns.forEach(b => b.disabled = false);
+    alert('Le geste n a pas abouti : ' + e.message);
+  }
+}
+
+/* ------------------------------------------------------------------
  * v1.57 (18/12/2026, décision Olivier) — NC À VALIDER (lot 2 des NC bureau)
  * Le robot « PP — NC bureau : propositions » (jours ouvrés 7h30) relève deux écarts de process :
  * une pièce mise en « Franco non atteint » sans stock, une ligne « Sans solution » muette.
@@ -2617,9 +2768,10 @@ async function chargerNcBureau() {
     if (!d.ok) throw new Error(d.motif || 'refusé');
     const l = d.a_valider || [];
     const ko = (d.recentes || []).filter(x => x.statut === 'validee' && x.f07_erreur);
-    if (!l.length && !ko.length) { z.style.display = 'none'; z.innerHTML = ''; return; }
+    const lues = d.repondues || [];
+    if (!l.length && !ko.length && !lues.length) { z.style.display = 'none'; z.innerHTML = ''; return; }
     z.style.display = '';
-    z.innerHTML = blocNcBureau(l, ko);
+    z.innerHTML = blocNcRepondues(lues) + (l.length || ko.length ? blocNcBureau(l, ko) : '');
   } catch (e) {
     z.style.display = '';
     z.innerHTML = '<div class="msg err">Les NC à valider n ont pas pu être lues (' + esc(e.message) + '). Le reste de la page est à jour.</div>';
